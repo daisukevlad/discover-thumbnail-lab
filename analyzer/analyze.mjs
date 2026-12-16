@@ -12,7 +12,8 @@ import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const FEATURED_SECTIONS = ['Hero Spot', 'Trending', 'Top 10', "Epic's Picks"];
+// fortnite.gg の行名と FCHQ MCP の行名(Featured / Popular)の両方に対応
+const FEATURED_SECTIONS = ['Hero Spot', 'Trending', 'Top 10', "Epic's Picks", 'Featured', 'Popular'];
 const CONTROL_SECTION = 'New';
 const MAX_PER_GROUP = 60;
 const CONCURRENCY = 8;
@@ -58,7 +59,7 @@ function collectGroups(snaps) {
       if (!target) continue;
       for (const isl of sec.islands) {
         if (!isl.thumbnail) continue;
-        if (isl.code.startsWith('experience_')) continue; // Epic公式島を除外
+        if (/^(experience_|playlist_)/.test(isl.code) || isl.code === 'campaign') continue; // Epic公式島を除外
         target.set(isl.code, { ...isl, section: sec.name, capturedAt: snap.capturedAt });
       }
     }
