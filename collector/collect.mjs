@@ -8,7 +8,7 @@
 //
 // 注意: fortnite.gg は Cloudflare のボット判定があり、データセンターIP
 // （GitHub Actions ランナーを含む）からは 403 チャレンジになることがある。
-// その場合は理由を明示して非ゼロ終了する。回避策は README 参照。
+// その場合は FCHQ MCP (get_discover_lineup) に自動フォールバックする。
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -153,19 +153,115 @@ export function parseDiscoverHtml(html) {
   return sections;
 }
 
+// ---- FCHQ MCP フォールバック ----
+// fortnite.gg が Cloudflare でブロックされた場合、FCHQ の無料MCPサーバー
+// (https://mcp.fchq.io/mcp、認証不要) の get_discover_lineup から取得する。
+// structuredContent に行・島タイトル・島コード・サムネイルURL(image)が入る。
+// プレイヤー数・評価%・掲載時間は無いため null。New行も含まれる。
+const FCHQ_MCP_URL = 'https://mcp.fchq.io/mcp';
+
+async function fetchFchqDiscover() {
+  let sessionId = null;
+  let rpcId = 0;
+  async function rpc(method, params, isNotification = false) {
+    const body = { jsonrpc: '2.0', method, params };
+    if (!isNotification) body.id = ++rpcId;
+    const headers = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    };
+    if (sessionId) headers['Mcp-Session-Id'] = sessionId;
+    let lastErr;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const res = await fetch(FCHQ_MCP_URL, { method: 'POST', headers, body: JSON.stringify(body) });
+        const sid = res.headers.get('mcp-session-id');
+        if (sid) sessionId = sid;
+        const text = await res.text();
+        if (isNotification) return null;
+        let payload = null;
+        if (text.includes('data:')) {
+          for (const line of text.split('\n')) {
+            if (line.startsWith('data:')) {
+              try { payload = JSON.parse(line.slice(5).trim()); } catch { /* 次の行へ */ }
+            }
+          }
+        } else if (text.trim()) {
+          payload = JSON.parse(text);
+        }
+        if (!res.ok || payload?.error) {
+          throw new Error(`FCHQ MCP ${method} 失敗: HTTP ${res.status} ${JSON.stringify(payload?.error || text.slice(0, 200))}`);
+        }
+        return payload?.result;
+      } catch (e) {
+        lastErr = e;
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+      }
+    }
+    throw lastErr;
+  }
+
+  await rpc('initialize', {
+    protocolVersion: '2025-03-26',
+    capabilities: {},
+    clientInfo: { name: 'discover-thumbnail-lab', version: '0.1.0' },
+  });
+  await rpc('notifications/initialized', {}, true).catch(() => {});
+  const result = await rpc('tools/call', {
+    name: 'get_discover_lineup',
+    arguments: { surface: 'discover', islandsPerPanel: 25 },
+  });
+  const data = result?.structuredContent;
+  if (!data?.panels?.length) throw new Error('FCHQ MCP 応答に panels がありません');
+  const sections = data.panels.map((panel) => ({
+    name: panel.name,
+    islands: (panel.islands || []).map((isl) => ({
+      code: isl.code,
+      title: isl.title,
+      players: null,
+      playersText: null,
+      ratingPct: null,
+      listedForText: null,
+      listedForMin: null,
+      thumbnail: isl.image || null,
+      url: isl.links?.fchq || `https://fchq.io/map/${isl.code}`,
+      position: isl.position ?? null,
+    })),
+  }));
+  return { sections, snapshotAt: data.snapshotAt || null };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  let html;
+  let sections;
   let source;
+  let notes = [];
   if (args.fromFile) {
-    html = await readFile(args.fromFile, 'utf8');
+    const html = await readFile(args.fromFile, 'utf8');
     source = `file:${path.basename(args.fromFile)}`;
+    sections = parseDiscoverHtml(html);
   } else {
     const url = args.url || SOURCE_URL;
-    html = await fetchHtml(url);
-    source = url;
+    try {
+      const html = await fetchHtml(url);
+      source = url;
+      sections = parseDiscoverHtml(html);
+      if (!sections.some((s) => s.islands.length)) throw new Error('島カードを抽出できませんでした');
+    } catch (e) {
+      console.error(`fortnite.gg 取得失敗 (${e.message})。FCHQ MCP にフォールバックします。`);
+      const fchq = await fetchFchqDiscover();
+      sections = fchq.sections;
+      source = 'fchq-mcp:get_discover_lineup';
+      notes = [
+        `fortnite.gg取得失敗のためFCHQ MCP代替データ源を使用 (FCHQ snapshotAt: ${fchq.snapshotAt})`,
+        'プレイヤー数・評価%・掲載時間はFCHQ応答に含まれないためnull',
+        '各行は最大25島まで (islandsPerPanel上限)',
+      ];
+      if (!sections.some((s) => s.name === 'New')) {
+        notes.push('対照群(New行)が含まれていない');
+      }
+    }
   }
-  const sections = parseDiscoverHtml(html);
   const total = sections.reduce((n, s) => n + s.islands.length, 0);
   if (total === 0) {
     throw new Error('島カードを1件も抽出できませんでした。サイトのHTML構造が変わった可能性があります。');
@@ -176,6 +272,7 @@ async function main() {
   const snapshot = {
     capturedAt: capturedAt.toISOString(),
     source,
+    ...(notes.length ? { notes } : {}),
     sections,
     totals: { sections: sections.length, islands: total },
   };
