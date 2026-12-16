@@ -7,9 +7,12 @@
 ```
 collector/collect.mjs   fortnite.gg/discover を取得し、行（セクション）ごとの島カード
                         （タイトル・プレイヤー数・評価%・掲載時間・サムネイルURL・島URL）を
-                        data/snapshots/YYYY-MM-DDTHH.json に保存
+                        data/snapshots/YYYY-MM-DDTHH.json に保存。
+                        取得失敗時は FCHQ の無料MCPサーバー (https://mcp.fchq.io/mcp) の
+                        get_discover_lineup に自動フォールバック（行・タイトル・島コード・
+                        サムネイルURL、New行含む。各行最大25島、プレイヤー数等はnull）
 analyzer/analyze.mjs    全スナップショットを島コードで重複排除し、掲載群
-                        （Hero Spot / Trending / Top 10 / Epic's Picks、Epic公式島を除く）と
+                        （Hero Spot / Trending / Top 10 / Epic's Picks / Featured / Popular、Epic公式島を除く）と
                         対照群（New行）のサムネイル画像特徴量を比較。
                         data/insights.json / site/insights.json / docs/insights.md を生成
 site/                   GitHub Pages で公開する静的Webアプリ（サムネイル生成ツール）
@@ -52,6 +55,6 @@ npm run analyze    # 特徴量解析して insights を更新
 - ジャンル偏り: 掲載群は人気ジャンルに偏るため、特徴量の差はジャンルの差を反映している可能性があります（例: ホラーは意図的に暗い）。
 - 対照群のNew行には後日掲載される島も含まれます。
 - エッジ密度は文字量の代理指標で、文字そのものは検出していません。
-- **Cloudflareブロック**: fortnite.gg はボット判定があり、データセンターIP（GitHub Actionsランナーを含む）からは403チャレンジや接続切断になることがあります。その場合 collector は理由を明示して非ゼロ終了し、deployジョブは既存データでサイト公開を続けます。継続的にブロックされる場合は、住宅回線のマシンやセルフホストランナーでの実行、あるいはブラウザで保存したHTMLの `--from-file` 解析を検討してください。初回スナップショットは 2026-12-07 時点のアーカイブHTMLから生成した実データです。
+- **Cloudflareブロックと代替データ源**: fortnite.gg はボット判定があり、データセンターIP（GitHub Actionsランナーを含む）からは403チャレンジや接続切断になります。その場合 collector は FCHQ MCP（認証不要）に自動フォールバックします。FCHQデータは行・島タイトル・島コード・サムネイルURLのみで、プレイヤー数・評価%・掲載時間は含まれず、各行最大25島です。FCHQ側の観測時刻はスナップショットの notes に記録されます。両方失敗した場合は非ゼロ終了し、deployジョブは既存データでサイト公開を続けます。初回スナップショットは 2026-12-07 時点のアーカイブHTMLから生成した実データです。
 - スナップショットは1件約600KB（全行・約1,600島）。ワークフローで90日より古いものを自動削除します。
 - サムネイル画像の著作権は各クリエイター/Epicに帰属します。本ツールは統計解析のみを行い、画像自体は再配布しません（特徴量キャッシュのみ保存）。
