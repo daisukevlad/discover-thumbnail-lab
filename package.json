@@ -1,0 +1,1 @@
+{"dependencies":{"sharp":"^0.34.0"},"description":"fortnite.gg/discover を定期監視し、Discover掲載島サムネイルの共通点を抽出して生成ツールに反映する","engines":{"node":">=20"},"name":"discover-thumbnail-lab","private":true,"scripts":{"analyze":"node analyzer/analyze.mjs","collect":"node collector/collect.mjs"},"type":"module","version":"0.1.0"}
