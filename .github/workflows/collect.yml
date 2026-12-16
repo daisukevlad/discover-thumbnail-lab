@@ -1,0 +1,68 @@
+name: collect-and-deploy
+
+on:
+  schedule:
+    - cron: '17 */6 * * *' # 6時間ごと（毎時17分にずらして競合回避）
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci || npm install
+      - name: Collect discover snapshot
+        run: node collector/collect.mjs
+      - name: Analyze thumbnails
+        run: node analyzer/analyze.mjs
+      - name: Prune old snapshots (90日より古いものを削除)
+        run: find data/snapshots -name '*.json' -mtime +90 -delete
+      - name: Commit data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data docs site/insights.json
+          if git diff --cached --quiet; then
+            echo "no changes"
+            exit 0
+          fi
+          git commit -m "data: discover snapshot $(date -u +%Y-%m-%dT%H)"
+          for i in 1 2 3 4 5; do
+            if git push; then exit 0; fi
+            echo "push failed, rebasing (attempt $i)"
+            git pull --rebase origin "${GITHUB_REF_NAME}"
+            sleep $((i * 5))
+          done
+          echo "push failed after retries" >&2
+          exit 1
+
+  deploy:
+    needs: collect
+    # collect が失敗しても（例: Cloudflareブロック）既存データでサイト公開は続ける
+    if: always() && needs.collect.result != 'cancelled'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4
