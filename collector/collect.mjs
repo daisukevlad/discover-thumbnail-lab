@@ -249,7 +249,15 @@ async function main() {
       if (!sections.some((s) => s.islands.length)) throw new Error('島カードを抽出できませんでした');
     } catch (e) {
       console.error(`fortnite.gg 取得失敗 (${e.message})。FCHQ MCP にフォールバックします。`);
-      const fchq = await fetchFchqDiscover();
+      let fchq;
+      for (let i = 1; ; i++) {
+        try { fchq = await fetchFchqDiscover(); break; }
+        catch (err) {
+          if (i >= 3) throw err;
+          console.error(`FCHQ MCP 失敗 (${err.message})。${i * 10}秒後に再試行します (${i}/3)`);
+          await new Promise(r => setTimeout(r, i * 10000));
+        }
+      }
       sections = fchq.sections;
       source = 'fchq-mcp:get_discover_lineup';
       notes = [
